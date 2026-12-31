@@ -48,11 +48,16 @@ type GroupTriggerCapability interface {
 	GroupTriggerCapability(string, string, ingestmodels.IngestGroupCapabilityArgs) *AdapterError
 }
 
+// APIPrefix is where every adapter serves its API. All adapters implement
+// the same API, so it is named "adapter" whichever device system the
+// adapter integrates.
+const APIPrefix = "/service/adapter/v0"
+
 func createAdapterMux(adapter any) *mux.Router {
 	router := mux.NewRouter()
-	humaConfig := huma.DefaultConfig("sdup-adapter", "1.0.0")
-	humaConfig.OpenAPIPath = "/openapi"
-	humaConfig.DocsPath = "/docs"
+	humaConfig := huma.DefaultConfig("adapter", "1.0.0")
+	humaConfig.OpenAPIPath = "/service/adapter/openapi"
+	humaConfig.DocsPath = "/service/adapter/docs"
 	api := humamux.New(router, humaConfig)
 	createAdapterHuma(api, adapter)
 	return router
@@ -63,8 +68,8 @@ func createAdapterHuma(api huma.API, adapter any) {
 	if target, ok := adapter.(DeviceTriggerCapability); ok {
 		logging.Info("Adapter IS applicable for DeviceTriggerCapability, creating endpoint")
 		abilities = append(abilities, "DeviceTriggerCapability")
-		huma.Post(api, "/devices/{deviceID}/capabilities/{capabilityKey}", func(ctx context.Context, input *struct {
-			DeviceID      string                                   `path:"deviceID" doc:"the device to trigger the capability for"`
+		huma.Post(api, APIPrefix+"/devices/{deviceId}/capabilities/{capabilityKey}", func(ctx context.Context, input *struct {
+			DeviceID      string                                   `path:"deviceId" doc:"the device to trigger the capability for"`
 			CapabilityKey string                                   `path:"capabilityKey" doc:"the capability to trigger"`
 			Body          *ingestmodels.IngestDeviceCapabilityArgs `body:""`
 		}) (*struct {
@@ -93,8 +98,8 @@ func createAdapterHuma(api huma.API, adapter any) {
 	if target, ok := adapter.(GroupTriggerCapability); ok {
 		logging.Info("Adapter IS applicable for GroupTriggerCapability, creating endpoint")
 		abilities = append(abilities, "GroupTriggerCapability")
-		huma.Post(api, "/groups/{groupID}/capabilities/{capabilityKey}", func(ctx context.Context, input *struct {
-			GroupID       string                                  `path:"groupID" doc:"the group to trigger the capability for"`
+		huma.Post(api, APIPrefix+"/groups/{groupId}/capabilities/{capabilityKey}", func(ctx context.Context, input *struct {
+			GroupID       string                                  `path:"groupId" doc:"the group to trigger the capability for"`
 			CapabilityKey string                                  `path:"capabilityKey" doc:"the capability to trigger"`
 			Body          *ingestmodels.IngestGroupCapabilityArgs `body:""`
 		}) (*struct {
@@ -119,7 +124,7 @@ func createAdapterHuma(api huma.API, adapter any) {
 	} else {
 		logging.Info("Adapter is NOT applicable for GroupTriggerCapability, skipping endpoint creation")
 	}
-	huma.Get(api, "/abilities", func(ctx context.Context, input *struct{}) (*struct {
+	huma.Get(api, APIPrefix+"/abilities", func(ctx context.Context, input *struct{}) (*struct {
 		Body *struct {
 			Abilities []string `json:"abilities"`
 		}
@@ -173,6 +178,10 @@ func ingestWithRetry(retryCfg retry.Config, url string, token string, payload []
 		}
 
 		statusErr := fmt.Errorf("device store returned %s: %s", resp.Status, string(respBody))
+		// 424 Failed Dependency on a group post means the group was stored but
+		// some deviceBridgeIdentifiers matched no device of this adapter
+		// (see device-store internal/ingestwebapp PostGroup). It is not
+		// retried: the next full sync posts the group again.
 		if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			logging.Error("Device store rejected update, will retry", map[string]interface{}{"error": statusErr.Error(), "attempt": attempt})
 			return statusErr
@@ -190,7 +199,7 @@ func pushDeviceUpdate(deviceStoreBaseUrl string, token string, retryCfg retry.Co
 		})
 		return err
 	}
-	return ingestWithRetry(retryCfg, fmt.Sprintf("%s/device-ingest/v0/devices", deviceStoreBaseUrl), token, bPayload)
+	return ingestWithRetry(retryCfg, fmt.Sprintf("%s/service/device-store-ingest/v0/devices", deviceStoreBaseUrl), token, bPayload)
 }
 
 func pushGroupUpdate(baseUrl string, token string, retryCfg retry.Config, group ingestmodels.IngestGroup) error {
@@ -201,7 +210,7 @@ func pushGroupUpdate(baseUrl string, token string, retryCfg retry.Config, group 
 		})
 		return err
 	}
-	return ingestWithRetry(retryCfg, fmt.Sprintf("%s/device-ingest/v0/groups", baseUrl), token, bPayload)
+	return ingestWithRetry(retryCfg, fmt.Sprintf("%s/service/device-store-ingest/v0/groups", baseUrl), token, bPayload)
 }
 
 // deviceUpdater is what takes the updates from the channel and pushes them to the device store
